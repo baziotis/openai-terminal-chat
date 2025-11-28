@@ -6,6 +6,8 @@ package main
 import (
 	"bytes"
 	"context"
+
+	"github.com/charmbracelet/bubbles/filepicker"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -129,20 +131,25 @@ func doRequest() {
 }
 
 func main() {
-	doRequest()
-	// p := tea.NewProgram(initialModel())
-	// p.Run()
+	p := tea.NewProgram(initialModel())
+	_, err := p.Run()
+	if err != nil {
+		panic(err)
+	}
 }
 
 type errMsg error
 
 type model struct {
-	textarea    textarea.Model
-	openai_chat openai.ChatCompletionNewParams
-	rawMessages []string
-	client      openai.Client
-	viewport    viewport.Model
-	err         error
+	textarea     textarea.Model
+	openaiChat   openai.ChatCompletionNewParams
+	rawMessages  []string
+	filepicker   filepicker.Model
+	selectedFile string
+	pickingFile  bool
+	client       openai.Client
+	viewport     viewport.Model
+	err          error
 }
 
 func initialModel() model {
@@ -154,27 +161,33 @@ func initialModel() model {
 
 	vp := viewport.New(80, 10)
 
-	no_msgs := []openai.ChatCompletionMessageParamUnion{}
+	var noMsgs []openai.ChatCompletionMessageParamUnion
 
 	params := openai.ChatCompletionNewParams{
-		Messages: no_msgs,
+		Messages: noMsgs,
 		Seed:     openai.Int(1),
 		Model:    openai.ChatModelGPT4o,
 	}
 
 	client := openai.NewClient()
 
+	fp := filepicker.New()
+	fp.DirAllowed = false
+	fp.CurrentDirectory, _ = os.UserHomeDir()
+
 	return model{
 		textarea:    ti,
 		client:      client,
-		openai_chat: params,
+		openaiChat:  params,
 		viewport:    vp,
+		filepicker:  fp,
+		pickingFile: false,
 		err:         nil,
 	}
 }
 
 func (m model) Init() tea.Cmd {
-	return textarea.Blink
+	return tea.Batch(textarea.Blink, m.filepicker.Init())
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -186,17 +199,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.Type {
 		case tea.KeyCtrlC:
 			return m, tea.Quit
+		case tea.KeyCtrlB:
+			m.pickingFile = !m.pickingFile
 		case tea.KeyCtrlS:
 			// Append current user prompt and get response
-			m.openai_chat.Messages = append(m.openai_chat.Messages, openai.UserMessage(m.textarea.Value()))
+			m.openaiChat.Messages = append(m.openaiChat.Messages, openai.UserMessage(m.textarea.Value()))
 			m.rawMessages = append(m.rawMessages, m.textarea.Value())
-			completion, err := m.client.Chat.Completions.New(context.TODO(), m.openai_chat)
+			completion, err := m.client.Chat.Completions.New(context.TODO(), m.openaiChat)
 			if err != nil {
 				panic(err.Error())
 			}
 
 			resp := completion.Choices[0].Message
-			m.openai_chat.Messages = append(m.openai_chat.Messages, resp.ToParam())
+			m.openaiChat.Messages = append(m.openaiChat.Messages, resp.ToParam())
 			m.rawMessages = append(m.rawMessages, resp.Content)
 
 			// Construct chat history
@@ -213,9 +228,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.textarea.Reset()
 			m.viewport.GotoBottom()
 		case tea.KeyUp:
-			m.viewport.LineUp(1)
+			m.viewport.ScrollUp(1)
 		case tea.KeyDown:
-			m.viewport.LineDown(1)
+			m.viewport.ScrollDown(1)
 		default:
 			if !m.textarea.Focused() {
 				cmd = m.textarea.Focus()
@@ -229,16 +244,36 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.textarea, cmd = m.textarea.Update(msg)
-	cmds = append(cmds, cmd)
+	if m.pickingFile {
+		m.filepicker, cmd = m.filepicker.Update(msg)
+		cmds = append(cmds, cmd)
+
+		if didSelect, path := m.filepicker.DidSelectFile(msg); didSelect {
+			m.selectedFile = path
+			m.pickingFile = false
+		}
+	} else {
+		m.textarea, cmd = m.textarea.Update(msg)
+		cmds = append(cmds, cmd)
+	}
+
 	return m, tea.Batch(cmds...)
 }
 
 func (m model) View() string {
-	return fmt.Sprintf(
-		"%s%s%s",
-		m.viewport.View(),
-		"\n\n",
-		m.textarea.View(),
-	)
+	var s strings.Builder
+	if m.pickingFile {
+		s.WriteString(m.filepicker.View())
+	} else if m.selectedFile != "" {
+		s.WriteString(fmt.Sprintf("Selected file: %s", m.selectedFile))
+	} else {
+		s.WriteString(fmt.Sprintf(
+			"%s%s%s",
+			m.viewport.View(),
+			"\n\n",
+			m.textarea.View(),
+		))
+	}
+
+	return s.String()
 }
