@@ -4,9 +4,17 @@ package main
 // component library.
 
 import (
-	"fmt"
-
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"os"
+
 	"github.com/openai/openai-go/v3"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -15,9 +23,115 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+func doRequest() {
+	// Read local image file that we want to edit
+	imgFile, err := os.Open("norway.png")
+	if err != nil {
+		panic(err)
+	}
+	defer imgFile.Close()
+
+	// Build multipart form-data body for the Images API edits endpoint
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+
+	// Image file field - explicitly set Content-Type so the API sees image/png
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", "form-data; name=\"image\"; filename=\"alex_delis.png\"")
+	h.Set("Content-Type", "image/png")
+	imgPart, err := writer.CreatePart(h)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := io.Copy(imgPart, imgFile); err != nil {
+		panic(err)
+	}
+
+	// Optional mask file to define editable regions
+	maskFile, err := os.Open("norway_mask.png")
+	if err == nil {
+		defer maskFile.Close()
+
+		mh := make(textproto.MIMEHeader)
+		mh.Set("Content-Disposition", "form-data; name=\"mask\"; filename=\"alex_delis_mask.png\"")
+		mh.Set("Content-Type", "image/png")
+		maskPart, err := writer.CreatePart(mh)
+		if err != nil {
+			panic(err)
+		}
+		if _, err := io.Copy(maskPart, maskFile); err != nil {
+			panic(err)
+		}
+	}
+
+	// Required fields for the edit
+	if err := writer.WriteField("model", "dall-e-2"); err != nil {
+		panic(err)
+	}
+	if err := writer.WriteField("prompt", "Replace the entire background with solid bright green."); err != nil {
+		panic(err)
+	}
+	// Ask for base64 so we can decode into a PNG file
+	if err := writer.WriteField("response_format", "b64_json"); err != nil {
+		panic(err)
+	}
+
+	if err := writer.Close(); err != nil {
+		panic(err)
+	}
+
+	// Create HTTP request to the Images API edits endpoint
+	req, err := http.NewRequest("POST", "https://api.openai.com/v1/images/edits", &body)
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("OPENAI_API_KEY"))
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		panic(fmt.Sprintf("images/edits failed: %s\n%s", resp.Status, string(b)))
+	}
+
+	// Minimal struct to capture the base64 image data
+	var result struct {
+		Data []struct {
+			B64JSON string `json:"b64_json"`
+		} `json:"data"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		panic(err)
+	}
+
+	if len(result.Data) == 0 || result.Data[0].B64JSON == "" {
+		panic("no image data in response")
+	}
+
+	// Decode and write the edited image to disk
+	edited, err := base64.StdEncoding.DecodeString(result.Data[0].B64JSON)
+	if err != nil {
+		panic(err)
+	}
+
+	outPath := "alex_delis_glasses.png"
+	if err := os.WriteFile(outPath, edited, 0644); err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Wrote edited image to", outPath)
+}
+
 func main() {
-	p := tea.NewProgram(initialModel())
-	p.Run()
+	doRequest()
+	// p := tea.NewProgram(initialModel())
+	// p.Run()
 }
 
 type errMsg error
