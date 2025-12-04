@@ -7,6 +7,7 @@ import (
 	//"bytes"
 	"context"
 	"strings"
+	"time"
 
 	//"encoding/base64"
 	//"encoding/json"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/openai/openai-go/v3"
 
+	"github.com/adrg/xdg"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -197,7 +199,7 @@ func NewChatContext() ChatContext {
 			Model:    openai.ChatModelGPT4o,
 		},
 		client:    openai.NewClient(),
-		clientCtx: context.Background(),
+		clientCtx: context.TODO(),
 		inputView: newTextarea(),
 		chatView:  chatView,
 	}
@@ -216,6 +218,37 @@ func (c *ChatContext) ChatContent() string {
 	}
 
 	return sb.String()
+}
+
+func (c *ChatContext) Save() error {
+	timestamp := time.Now().Format(time.RFC3339)
+	agentTranscriptFile, err := xdg.DataFile(fmt.Sprintf("otc/transcript-%s.json", timestamp))
+	if err != nil {
+		return err
+	}
+
+	agentTranscript, err := c.openaiChat.MarshalJSON()
+	if err != nil {
+		return err
+	}
+
+	err = os.WriteFile(agentTranscriptFile, agentTranscript, 0644)
+	if err != nil {
+		return err
+	}
+
+	humanTranscriptFile, err := xdg.DataFile(fmt.Sprintf("otc/transcript-%s.txt", timestamp))
+	if err != nil {
+		return err
+	}
+
+	humanTranscript := c.ChatContent()
+	err = os.WriteFile(humanTranscriptFile, []byte(humanTranscript), 0644)
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 func (c *ChatContext) SetChatContent() {
@@ -417,6 +450,7 @@ func (m uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch {
 		case key.Matches(msg, keymap.quit):
+			_ = m.chatContext.Save()
 			return m, tea.Quit
 		case key.Matches(msg, keymap.openFile):
 			if !m.filePickerContext.initialized {
